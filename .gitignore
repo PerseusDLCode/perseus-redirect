@@ -1,0 +1,4 @@
+/perseus-redirect
+*.log
+.env
+deployed.digest

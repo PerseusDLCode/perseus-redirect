@@ -1,0 +1,48 @@
+# perseus-redirect: a single self-contained container. The spreadsheet
+# mapping is baked into the image; the only state is the last good MVP
+# manifest, kept in a named volume so a restart during an MVP outage still
+# serves. Deploying == pulling a new image and recreating this service (see
+# cron-deploy.sh).
+#
+# Env (set in the env file cron-deploy.sh sources):
+#   IMAGE / IMAGE_TAG  image to run
+#   SERVE_PORT         host port (default 8090)
+#   SERVE_CTR          container name (default redirect-serve)
+#   MVP_ORIGIN         public MVP origin redirects point at (required)
+#   MANIFEST_URL       where to fetch cts-urns.json (default MVP_ORIGIN/cts-urns.json)
+#   MORPH_URL          the new morph page legacy morph links go to (default MVP_ORIGIN/morph)
+#   REDIRECT_STATUS    302 (default) until coverage is trusted, then 301
+#   TRUSTED_PROXIES    load balancer address(es)/CIDRs whose X-Forwarded-For is believed
+#   RATE_LIMIT / RATE_BURST  per-client requests/second and burst (default 10 / 60)
+services:
+  serve:
+    image: "${IMAGE:-ghcr.io/perseusdlcode/perseus-redirect}:${IMAGE_TAG:-latest}"
+    container_name: "${SERVE_CTR:-redirect-serve}"
+    ports:
+      - "${SERVE_PORT:-8090}:8080"
+    environment:
+      MVP_ORIGIN: "${MVP_ORIGIN:-}"
+      MANIFEST_URL: "${MANIFEST_URL:-}"
+      MORPH_URL: "${MORPH_URL:-}"
+      REDIRECT_STATUS: "${REDIRECT_STATUS:-302}"
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
+      RATE_LIMIT: "${RATE_LIMIT:-10}"
+      RATE_BURST: "${RATE_BURST:-60}"
+    volumes:
+      - redirect-state:/var/lib/perseus-redirect
+    read_only: true
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    restart: unless-stopped
+    # The image is distroless (no curl), so the binary checks itself.
+    healthcheck:
+      test: ["CMD", "/perseus-redirect", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  redirect-state:
