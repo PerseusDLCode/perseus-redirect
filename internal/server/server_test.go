@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PerseusDLCode/perseus-redirect/internal/chunks"
 	"github.com/PerseusDLCode/perseus-redirect/internal/manifest"
 	"github.com/PerseusDLCode/perseus-redirect/internal/testdata"
 )
@@ -19,10 +20,19 @@ func newTestServer(t *testing.T, loaded bool) *Server {
 	t.Helper()
 	_, mp := testdata.Load(t)
 	mvp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, testdata.ManifestJSON)
+		switch r.URL.Path {
+		case "/urn:cts:greekLit:tlg0003.tlg001.perseus-grc2/chunks.json":
+			_, _ = io.WriteString(w, `["1.1.1", "1.1.2", "4.43.1", "4.43.4", "7.1.1", "7.1.2"]`)
+		case "/urn:cts:greekLit:tlg0012.tlg001.perseus-grc2/chunks.json":
+			_, _ = io.WriteString(w, `["1.1-1.32", "1.33-1.52"]`)
+		case "/cts-urns.json":
+			_, _ = io.WriteString(w, testdata.ManifestJSON)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(mvp.Close)
-	loader := &manifest.Loader{URL: mvp.URL, MinRatio: 0.9}
+	loader := &manifest.Loader{URL: mvp.URL + "/cts-urns.json", MinRatio: 0.9}
 	if loaded {
 		if err := loader.Refresh(context.Background()); err != nil {
 			t.Fatal(err)
@@ -33,6 +43,7 @@ func newTestServer(t *testing.T, loaded bool) *Server {
 		RedirectStatus: http.StatusFound,
 		Loader:         loader,
 		Mapping:        mp,
+		Chunks:         &chunks.Cache{Base: mvp.URL},
 		Limiter:        &RateLimiter{Rate: 1, Burst: 3, MaxIPs: 10},
 		Stats:          NewStats(),
 	}
@@ -83,6 +94,41 @@ func TestServeHTTP(t *testing.T) {
 	}
 	if line := s.Stats.Flush(5); !strings.Contains(line, "Perseus:text:1999.04.0057:alphabetic (1)") {
 		t.Errorf("flush = %q", line)
+	}
+}
+
+func TestServePassage(t *testing.T) {
+	s := newTestServer(t, true)
+	s.Limiter = nil
+	cases := []struct{ target, location string }{
+		// Exact chunk, via a renumbered version.
+		{"/hopper/text?doc=urn:cts:greekLit:tlg0003.tlg001.perseus-grc1:4.43.4", "https://mvp.example/urn:cts:greekLit:tlg0003.tlg001.perseus-grc2:4.43.4/"},
+		// A chapter lands on its first section, via a work-level URN.
+		{"/hopper/CTS?request=GetPassage&urn=urn:cts:greekLit:tlg0003.tlg001:7.1", "https://mvp.example/urn:cts:greekLit:tlg0003.tlg001.perseus-grc2:7.1.1/"},
+		// A line inside a multi-line chunk.
+		{"/texts/urn:cts:greekLit:tlg0012.tlg001.perseus-grc2:1.40", "https://mvp.example/urn:cts:greekLit:tlg0012.tlg001.perseus-grc2:1.33-1.52/"},
+		// No passage, a passage that isn't there, and a version with no
+		// chunks.json all land on the first page.
+		{"/hopper/text?doc=urn:cts:greekLit:tlg0003.tlg001.perseus-grc2", "https://mvp.example/thuc-grc2/"},
+		{"/hopper/text?doc=urn:cts:greekLit:tlg0003.tlg001.perseus-grc2:preface", "https://mvp.example/thuc-grc2/"},
+		{"/hopper/text?doc=urn:cts:greekLit:tlg0003.tlg001.perseus-eng3:1.1", "https://mvp.example/thuc-eng3/"},
+	}
+	for _, c := range cases {
+		w := get(s, c.target)
+		if w.Code != http.StatusFound || w.Header().Get("Location") != c.location {
+			t.Errorf("GET %s = %d %q; want 302 %q", c.target, w.Code, w.Header().Get("Location"), c.location)
+		}
+	}
+	totals, _ := s.Stats.Totals()
+	if totals["family+passage"] != 1 || totals["work+passage"] != 1 || totals["exact+passage"] != 1 ||
+		totals["exact"] != 1 || totals["exact+first-page"] != 2 {
+		t.Errorf("totals = %v", totals)
+	}
+
+	// Without a chunk source every link lands on the first page.
+	s.Chunks = nil
+	if w := get(s, cases[0].target); w.Header().Get("Location") != "https://mvp.example/thuc-grc2/" {
+		t.Errorf("no chunk source: Location = %q", w.Header().Get("Location"))
 	}
 }
 

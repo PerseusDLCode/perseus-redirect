@@ -1,5 +1,6 @@
 // perseus-redirect answers legacy Perseus (hopper) URLs with a redirect to
-// the first page of the matching text on MVP.
+// the matching text on MVP: the page holding the cited passage when a CTS URN
+// names one, otherwise the text's first page.
 //
 //	perseus-redirect [serve]                  run the server (configured by environment)
 //	perseus-redirect healthcheck              exit 0 if the local server is healthy (for the container)
@@ -22,12 +23,14 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/PerseusDLCode/perseus-redirect/data"
+	"github.com/PerseusDLCode/perseus-redirect/internal/chunks"
 	"github.com/PerseusDLCode/perseus-redirect/internal/manifest"
 	"github.com/PerseusDLCode/perseus-redirect/internal/mapping"
 	"github.com/PerseusDLCode/perseus-redirect/internal/replay"
@@ -176,6 +179,10 @@ func serve() error {
 		Grace:     24 * time.Hour,
 		Logger:    logger,
 	}
+	chunkBase, err := siblingBase(loader.URL)
+	if err != nil {
+		return fmt.Errorf("MANIFEST_URL: %w", err)
+	}
 	morphURL := strings.TrimRight(env("MORPH_URL", origin+"/morph"), "/")
 	if u, err := url.Parse(morphURL); err != nil || !u.IsAbs() || u.RawQuery != "" {
 		return fmt.Errorf("MORPH_URL must be an absolute URL without a query, not %q", morphURL)
@@ -186,6 +193,7 @@ func serve() error {
 		RedirectStatus: status,
 		Loader:         loader,
 		Mapping:        mp,
+		Chunks:         &chunks.Cache{Base: chunkBase, Logger: logger},
 		Limiter:        &server.RateLimiter{Rate: rate, Burst: burst, MaxIPs: 100_000},
 		TrustedProxies: trusted,
 		Stats:          server.NewStats(),
@@ -236,6 +244,24 @@ func serve() error {
 		return err
 	}
 	return nil
+}
+
+// siblingBase returns the directory of the manifest URL, with no trailing
+// slash: version pages' chunks.json files are published beside
+// cts-urns.json, so they're fetched from wherever the manifest is
+// (possibly an internal address rather than MVP_ORIGIN).
+func siblingBase(manifestURL string) (string, error) {
+	u, err := url.Parse(manifestURL)
+	if err != nil || !u.IsAbs() {
+		return "", fmt.Errorf("%q is not an absolute URL", manifestURL)
+	}
+	dir := path.Dir(u.Path)
+	if dir == "." {
+		dir = ""
+	}
+	u.Path = strings.TrimRight(dir, "/")
+	u.RawPath, u.RawQuery, u.Fragment = "", "", ""
+	return u.String(), nil
 }
 
 // healthcheck lets the distroless container (no shell, no curl) check itself.

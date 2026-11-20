@@ -59,7 +59,7 @@ func Parse(b []byte) (*Index, error) {
 		Count:    len(m.Versions),
 	}
 	for urn, v := range m.Versions {
-		if err := checkHref(v.Href); err != nil {
+		if err := CheckHref(v.Href); err != nil {
 			return nil, fmt.Errorf("versions[%q]: %w", urn, err)
 		}
 		v.URN = urn
@@ -88,9 +88,9 @@ func Parse(b []byte) (*Index, error) {
 	return idx, nil
 }
 
-// checkHref insists on a root-relative path, so a bad manifest can never turn
+// CheckHref insists on a root-relative path, so a bad manifest can never turn
 // this server into an open redirect.
-func checkHref(h string) error {
+func CheckHref(h string) error {
 	if !strings.HasPrefix(h, "/") || strings.HasPrefix(h, "//") || strings.HasPrefix(h, "/\\") {
 		return fmt.Errorf("href %q is not a root-relative path", h)
 	}

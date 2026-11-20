@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"html/template"
 	"log"
@@ -17,6 +18,12 @@ import (
 	"github.com/PerseusDLCode/perseus-redirect/internal/resolve"
 )
 
+// PassageSource returns a version's chunk passages in reading order
+// (chunks.Cache), reporting false if they aren't available.
+type PassageSource interface {
+	Passages(ctx context.Context, versionURN string) ([]string, bool)
+}
+
 // Server answers legacy Perseus URLs.
 type Server struct {
 	Origin         string // MVP origin, no trailing slash: "https://perseus.tufts.edu"
@@ -24,6 +31,7 @@ type Server struct {
 	RedirectStatus int    // 302 until coverage is trusted, then 301
 	Loader         *manifest.Loader
 	Mapping        *mapping.Mapping
+	Chunks         PassageSource // nil: always land on a version's first page
 	Limiter        *RateLimiter
 	TrustedProxies []netip.Prefix
 	Stats          *Stats
@@ -63,14 +71,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if d.Result.Outcome != "" {
 		label = string(d.Result.Outcome)
 	}
+	href := d.Result.Href
+	if d.Category == CatRedirect && d.Result.Passage != "" {
+		var ok bool
+		if href, ok = s.passageHref(r.Context(), d.Result); ok {
+			label += "+passage"
+		} else {
+			label += "+first-page"
+		}
+	}
 	if s.LogRequests {
-		s.Logger.Printf("%s %q -> %s %s", r.Method, r.URL.RequestURI(), label, d.Result.Href)
+		s.Logger.Printf("%s %q -> %s %s", r.Method, r.URL.RequestURI(), label, href)
 	}
 
 	switch d.Category {
 	case CatRedirect:
 		s.Stats.Record(label, "")
-		s.redirect(w, r, d.Result.Href)
+		s.redirect(w, r, href)
 	case CatHome:
 		s.Stats.Record(label, "")
 		s.redirect(w, r, "/")
@@ -111,6 +128,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.page(w, http.StatusNotFound, "Page not found",
 			"The Perseus Digital Library has moved to a new site.")
 	}
+}
+
+// passageHref returns the page of res's version that holds the cited passage,
+// or the version's first page (and false) when the passage can't be placed.
+func (s *Server) passageHref(ctx context.Context, res resolve.Result) (string, bool) {
+	if s.Chunks == nil {
+		return res.Href, false
+	}
+	passages, ok := s.Chunks.Passages(ctx, res.URN)
+	if !ok {
+		return res.Href, false
+	}
+	chunk, ok := resolve.FindChunk(passages, res.Passage)
+	if !ok {
+		return res.Href, false
+	}
+	href := "/" + res.URN + ":" + chunk + "/"
+	if manifest.CheckHref(href) != nil {
+		return res.Href, false
+	}
+	return href, true
 }
 
 func (s *Server) redirect(w http.ResponseWriter, r *http.Request, href string) {

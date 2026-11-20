@@ -77,6 +77,23 @@ func TestRoute(t *testing.T) {
 	}
 }
 
+func TestRoutePassage(t *testing.T) {
+	idx, mp := testdata.Load(t)
+	for _, c := range []struct{ path, query, urn, passage string }{
+		{"/hopper/text", "doc=urn:cts:greekLit:tlg0003.tlg001.perseus-grc1:4.43.4", "urn:cts:greekLit:tlg0003.tlg001.perseus-grc2", "4.43.4"},
+		{"/hopper/CTS", "request=GetPassage&urn=urn:cts:greekLit:tlg0003.tlg001:7.1", "urn:cts:greekLit:tlg0003.tlg001.perseus-grc2", "7.1"},
+		{"/citations/urn:cts:latinLit:phi1351.phi005.perseus-eng1:1.1/xml", "", "urn:cts:latinLit:phi1351.phi005.perseus-eng1", "1.1"},
+		{"/hopper/text", "doc=urn:cts:greekLit:tlg0012.tlg001.perseus-grc2", "urn:cts:greekLit:tlg0012.tlg001.perseus-grc2", ""},
+		// Only CTS URNs carry a passage this server can place.
+		{"/hopper/text", "doc=Perseus:text:1999.01.0133:book=1:card=1", "urn:cts:greekLit:tlg0012.tlg001.perseus-grc1", ""},
+	} {
+		d := Route(c.path, c.query, idx, mp)
+		if d.Result.URN != c.urn || d.Result.Passage != c.passage {
+			t.Errorf("Route(%q, %q) = %q %q; want %q %q", c.path, c.query, d.Result.URN, d.Result.Passage, c.urn, c.passage)
+		}
+	}
+}
+
 func TestRouteWithoutManifest(t *testing.T) {
 	_, mp := testdata.Load(t)
 	d := Route("/hopper/text", "doc=Perseus:text:1999.01.0133", nil, mp)

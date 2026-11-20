@@ -1,5 +1,5 @@
-// Package resolve turns a legacy Perseus request into an MVP first-page path.
-// Everything here is a pure function of (request, manifest, mapping), so it
+// Package resolve turns a legacy Perseus request into an MVP first-page path,
+// plus the passage a CTS URN cited (see FindChunk). Everything here is a pure function of (request, manifest, mapping), so it
 // can be unit-tested and replayed against access logs without a server.
 package resolve
 
@@ -56,8 +56,9 @@ const (
 // Result of resolving an identifier.
 type Result struct {
 	Outcome Outcome
-	Href    string // root-relative MVP path when resolved
+	Href    string // root-relative MVP path of the version's first page, when resolved
 	URN     string // the CTS URN the identifier resolved through, if any
+	Passage string // the passage a CTS URN cited (start of a range), if any
 }
 
 // Resolved reports whether the result has a target.
@@ -134,7 +135,11 @@ func cut(s string) string {
 func Resolve(id Identifier, idx *manifest.Index, mp *mapping.Mapping) Result {
 	switch id.Kind {
 	case KindCTS:
-		return resolveURN(id.Value, "", idx)
+		r := resolveURN(id.Value, "", idx)
+		if r.Resolved() {
+			r.Passage = urnPassage(id.Value)
+		}
+		return r
 	case KindText:
 		tokens := strings.Split(strings.Trim(id.Value, ":"), ":")
 		if !mapping.TextIDPattern(tokens[0]) {
@@ -198,6 +203,19 @@ func resolveURN(urn, lang string, idx *manifest.Index) Result {
 		}
 	}
 	return Result{Outcome: Unresolved}
+}
+
+// urnPassage returns the passage component of a CTS URN, reduced to where
+// the reader should land: the start of a range, without a subreference.
+// "urn:cts:greekLit:tlg0012.tlg001.perseus-grc2:1.1@μῆνιν-1.10" -> "1.1".
+func urnPassage(urn string) string {
+	parts := strings.SplitN(urn, ":", 5)
+	if len(parts) < 5 {
+		return ""
+	}
+	p, _, _ := strings.Cut(parts[4], "@")
+	p, _, _ = strings.Cut(p, "-")
+	return strings.Trim(strings.TrimSpace(p), ".")
 }
 
 func byLanguage(versions []string, lang string, idx *manifest.Index) (Result, bool) {

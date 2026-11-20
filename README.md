@@ -1,10 +1,12 @@
 # perseus-redirect
 
 This service takes over the old Perseus (Perseus 4, "hopper") hostnames. It
-answers legacy reading-view URLs with a redirect to the **first page** of the
-matching edition or translation on the new static site, MinimumViablePerseus
-("MVP"). It doesn't try to land on the cited passage. The design is in
-MinimumViablePerseus's `docs/redirect-server-plan.md`.
+answers legacy reading-view URLs with a redirect to the matching edition or
+translation on the new static site, MinimumViablePerseus ("MVP"). When the
+link is a CTS URN with a passage, it lands on the page holding that passage;
+otherwise (or when the passage can't be placed) it lands on the first page.
+The design is in MinimumViablePerseus's `docs/redirect-server-plan.md`, which
+predates passage landing (see [Landing on the passage](#landing-on-the-passage)).
 
 It is one static Go binary that uses only the standard library. It runs in a
 distroless container with no shell and no libc, so there are no third-party
@@ -50,7 +52,7 @@ The resolver is a set of pure functions: `internal/resolve`, plus routing in
    ABOs whose CTS id isn't mechanical, like `phi,0588,001` →
    `phi0588.abo001`. Then the mechanical conversion is tried (`tlg` →
    greekLit, `phi`/`stoa` → latinLit).
-4. **CTS URN** (the passage is dropped):
+4. **CTS URN** (the passage is kept for [landing on it](#landing-on-the-passage)):
    1. exact version;
    2. version family (renumbered `perseus-grc1` → `perseus-grc2`);
    3. another version of the same work **in the same language**. The
@@ -60,6 +62,39 @@ The resolver is a set of pure functions: `internal/resolve`, plus routing in
 
    It never falls back to a different language: an English link must not
    land on the Greek.
+
+## Landing on the passage
+
+MVP pre-paginates every text, and pages are cut at different depths per work
+(an Iliad page is a run of lines, a Thucydides page one section). So the
+passage a link cites is matched against that version's real page boundaries,
+which MVP publishes at `/urn:cts:<version>/chunks.json` (the list its own
+"jump to citation" box uses). The match is `resolve.FindChunk`, mirroring
+`floorChunk` in MVP's `citationJump.js`:
+
+1. a page whose passage is the citation (`4.43.4` → `4.43.4`);
+2. else the first page under it (`2.35` → `2.35.1`);
+3. else the last page starting at or before it (`1.40` → `1.33`), but only
+   within the same top-level division, or between flat line/card numbers.
+   A citation in another scheme (Stephanus `514a` against the Republic's
+   `book.page` pages) or naming a book the text doesn't have is left
+   unplaced, rather than landing on an unrelated page.
+
+A range lands on its start, and a subreference (`@word`) is dropped. The
+passage applies to whichever version the URN resolved to, including a
+renumbered or same-language fallback. Only CTS URNs carry a passage this way;
+`Perseus:text:…:book=1:card=1` still lands on the first page.
+
+`chunks.json` is fetched from the directory `MANIFEST_URL` is in, the first
+time a link cites a passage in that version, and cached for an hour (then
+refreshed in the background while the old list keeps being served). Fetches
+are deduplicated, capped at 8 at a time, and time out after 3s. A version
+whose list can't be fetched, or a passage that can't be placed, lands on the
+first page: passage landing never turns a redirect into an error.
+
+Stats count these as `<outcome>+passage` (landed on the passage) and
+`<outcome>+first-page` (a passage was cited but couldn't be placed), next to
+the plain `<outcome>` for links that cite no passage.
 
 ## Morphology links
 
@@ -130,7 +165,7 @@ one line per request, so a bot flood can't fill the disk. Set
 | Variable | Default | |
 |---|---|---|
 | `MVP_ORIGIN` | (required) | Public MVP origin that redirects point to, e.g. `https://www.perseus.tufts.edu` |
-| `MANIFEST_URL` | `$MVP_ORIGIN/cts-urns.json` | Where to fetch the manifest |
+| `MANIFEST_URL` | `$MVP_ORIGIN/cts-urns.json` | Where to fetch the manifest. Versions' `chunks.json` are fetched from the same directory |
 | `MORPH_URL` | `$MVP_ORIGIN/morph` | The new morph page that legacy morph links go to |
 | `CACHE_PATH` | `/var/lib/perseus-redirect/cts-urns.json` | Last good manifest |
 | `REFRESH_INTERVAL` | `10m` | |
@@ -148,7 +183,8 @@ Bot defences:
 - the per-client rate limit, whose table is bounded at 100k clients;
 - the connection cap.
 
-Every response is a few hundred bytes computed from in-memory maps. On a
+Every response is a few hundred bytes computed from in-memory maps (after a
+version's first passage link, which waits for its `chunks.json`). On a
 laptop it serves about 23k redirects/s in about 35 MB of RAM.
 
 ## Deployment
@@ -174,9 +210,10 @@ morph server, and route the legacy paths or hostnames here.
 
 ```
 main.go                     serve | healthcheck | replay | check-mapping
-internal/resolve            identifier extraction and resolution (pure)
+internal/resolve            identifier extraction, resolution, passage matching (pure)
 internal/server             routing, HTTP, rate limit, connection cap, stats
 internal/manifest           cts-urns.json parse/validate/index, loader with cache
+internal/chunks             per-version chunks.json fetch and cache
 internal/mapping            spreadsheet CSV loader
 internal/replay             access-log replay
 data/perseus-mapping.csv    exported spreadsheet (embedded)
